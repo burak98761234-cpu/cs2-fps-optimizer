@@ -1,0 +1,22 @@
+CS2 FPS OPTIMIZER
+=================
+
+1) ZIP dosyasina sag tikla > "Tumunu ayikla".
+2) Klasordeki CS2_FPS_OPTIMIZE.bat dosyasina cift tikla.
+   - "Windows bilgisayarinizi korudu" cikarsa: "Ek bilgi" > "Yine de calistir".
+   - Yonetici izni sorarsa: EVET.
+3) Tarama bitince ENTER'a bas. Program duzeltir, raporu tarayicida acar.
+4) Raporun "Senin yapman gerekenler" kismini da yap (BIOS, surucu vb. programin yapamadigi seyler).
+5) Bilgisayari yeniden baslat, CS2'yi dene.
+
+Ne yapar?
+- Sistemi tarar: ekran karti surucusu, RAM (XMP/EXPO, tek kanal), guc plani, monitor Hz,
+  disk (HDD/SSD), arka plan programlari, internet (ping/kayip), CS2 grafik ayarlari.
+- Duzeltir: Yuksek performans guc plani, Oyun Modu, Game Bar arka plan kaydi kapali,
+  CS2 icin yuksek performans ekran karti + yuksek oncelik, CS2 grafik ayarlarini performansa ceker
+  (V-Sync, golgelendirici, parcacik, ortam aydinlatmasi), monitoru destekledigi en yuksek Hz'e alir
+  (15 sn icinde ENTER'a basmazsan eski haline doner), oyunda FPS/ping/kayip gostergesi acar.
+- Program kapatmaz, surucu kurmaz, BIOS'a dokunmaz, internetten bir sey indirmez.
+
+Geri almak: GERI_AL.bat dosyasina cift tikla. Hepsi eski haline doner.
+Rapor ve yedek: Masaustu\CS2_FPS klasoru.
