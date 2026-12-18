@@ -3,8 +3,9 @@
 # Her değişiklik Masaüstü\CS2_FPS\yedek.json dosyasına yedeklenir; GERI_AL.bat hepsini eski haline döndürür.
 # Programları kapatmaz, sürücü kurmaz, BIOS'a dokunmaz, internetten bir şey indirmez.
 param(
-  [ValidateSet('tektus', 'tara', 'geri')][string]$Mod = 'tektus',
+  [ValidateSet('tektus', 'tara', 'geri', 'drop')][string]$Mod = 'tektus',
   [switch]$Deneme,   # hiçbir şeyi değiştirmez, sadece ne yapacağını yazar (test için)
+  [int]$IzleSn = 0,  # test için: CS2'yi beklemeden bu kadar saniye oyun içi ölçüm yapar
   [switch]$Acma,     # raporu tarayıcıda açma
   [string]$Cikti = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'CS2_FPS')
 )
@@ -12,7 +13,7 @@ param(
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
-$Surum = '1.0'
+$Surum = '1.1'
 [void](New-Item -ItemType Directory -Force -Path $Cikti)
 $YedekDosya = Join-Path $Cikti 'yedek.json'
 $Log = Join-Path $Cikti 'islemler.txt'
@@ -501,13 +502,14 @@ function Duzelt {
           'cl_hud_telemetry_frametime_show 2              // sag ustte FPS'
           'cl_hud_telemetry_ping_show 2                   // sag ustte ping'
           'cl_hud_telemetry_net_misdelivery_show 2        // sag ustte paket kaybi'
+          if ($script:Tampon) { 'cl_net_buffer_ticks 1                          // paket kaybinda takilmayi yumusatir (drop testi kayip buldu)' }
           'echo "CS2 FPS Optimizer ayarlari yuklendi"'
         ) -join "`r`n"
         DosyaYaz (Join-Path $Sis.Cfg 'cs2fps.cfg') ($cfg + "`r`n")
         $ae = Join-Path $Sis.Cfg 'autoexec.cfg'
         $aeMetin = if (Test-Path -LiteralPath $ae) { [IO.File]::ReadAllText($ae) } else { '' }
         if ($aeMetin -notmatch '(?m)^\s*exec\s+cs2fps') { DosyaYaz $ae ($(if ($aeMetin.Trim()) { $aeMetin.TrimEnd() + "`r`n" } else { '' }) + "exec cs2fps`r`n") }
-        Tamam 'CS2 ayar dosyası eklendi: sağ üstte FPS / ping / paket kaybı göstergesi, menüde FPS sınırı.'
+        Tamam "CS2 ayar dosyası eklendi: sağ üstte FPS / ping / paket kaybı göstergesi, menüde FPS sınırı$(if ($script:Tampon) { ', paket kaybı arabelleği 1 (cl_net_buffer_ticks)' })."
         ElleEkle 'Steam > Kütüphane > CS2''ye sağ tıkla > Özellikler > Başlatma seçenekleri kutusuna +exec autoexec yaz (zaten yazıyorsa dokunma).'
         ElleEkle 'Oyunda sağ üstteki göstergeye bak: drop anında FPS mi düşüyor (bilgisayar), yoksa ping/kayıp mı artıyor (internet)?'
       } catch { Olmadi "CS2 ayar dosyası: $($_.Exception.Message)" }
@@ -557,6 +559,221 @@ function Duzelt {
   Kaydet '---- düzeltme bitti ----'
 }
 
+# ---------- drop: FPS sayacı düşmeden gelen anlık takılma ----------
+# FPS sayacı ortalama gösterir: ağdaki sıçrama/kayıp ve sürücü kaynaklı kısa kilitlenmeler onu kırmızıya çevirmez.
+$GucUsb = @('2a737441-1930-4402-8d77-b2bebba308a3', '48e6b7a6-50f5-4782-a5d4-53bb8f07e226')    # USB seçmeli askıya alma
+$GucPcie = @('501a4d13-42af-4429-9fd1-a8218c268e20', 'ee12f906-d277-404b-b6da-e5fa1a576df5')   # PCI Express bağlantı durumu güç yönetimi
+$GucWifi = @('19cbb8fa-5279-450e-9fac-8a3d5fedd0c1', '12bbebe6-58d6-4636-95bb-3217ef867c1a')   # kablosuz bağdaştırıcı güç tasarrufu
+$NicSinif = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
+# ağ kartı güç tasarrufu (Realtek, Intel, Killer, USB): hepsinde 0 = kapalı
+$NicTasarruf = @('*EEE', 'AdvancedEEE', 'EEELinkAdvertisement', 'EnableGreenEthernet', 'GreenEthernet', 'GigaLite', 'PowerSavingMode', 'ULPMode', '*SelectiveSuspend')
+
+function PingAt($p, [string]$hedef, [int]$ms) { try { $r = $p.Send($hedef, $ms); if ($r.Status -eq 'Success') { [int]$r.RoundtripTime } else { -1 } } catch { -1 } }
+function Ortanca($d) { $s = @($d | Sort-Object); if (-not $s.Count) { return 0 }; $s[[int][math]::Floor($s.Count / 2)] }
+# DPC + kesme yüzdesi (dil bağımsız sayaç); -1 = okunamadı
+function PerfOrnek { $p = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'"; if ($p) { [int]$p.PercentDPCTime + [int]$p.PercentInterruptTime } else { -1 } }
+function KablosuzMu($k) { $k.PhysicalMediaType -match '802\.11' -or $k.InterfaceDescription -match 'Wi-?Fi|Wireless|WLAN|802\.11' }
+function DropKartlar { @(Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' }) }
+function TusVar { try { while ([Console]::KeyAvailable) { if ([Console]::ReadKey($true).Key -eq 'Enter') { return $true } } } catch {}; $false }
+
+function GucOku([string]$alt, [string]$ayar) {
+  $h = @([regex]::Matches((@(powercfg /q SCHEME_CURRENT $alt $ayar) -join "`n"), '0x([0-9a-fA-F]{8})') | ForEach-Object { [Convert]::ToInt32($_.Groups[1].Value, 16) })
+  if ($h.Count -ge 2) { [pscustomobject]@{ AC = $h[$h.Count - 2]; DC = $h[$h.Count - 1] } }   # son iki değer: prizde, pilde
+}
+function GucAyarla([string[]]$g, [int]$hedef, [string]$mesaj, [string]$zaten) {
+  $simdi = GucOku $g[0] $g[1]
+  if (-not $simdi) { return $false }
+  if ($simdi.AC -eq $hedef -and $simdi.DC -eq $hedef) { Zaten $zaten; return $false }
+  $plan = (AktifPlan).Guid
+  YedekEkle @{ Anahtar = "guc|$plan|$($g[1])"; Tur = 'guc'; Plan = $plan; Alt = $g[0]; Ayar = $g[1]; AC = $simdi.AC; DC = $simdi.DC }
+  if (-not $Deneme) { [void](powercfg /setacvalueindex $plan $g[0] $g[1] $hedef); [void](powercfg /setdcvalueindex $plan $g[0] $g[1] $hedef) }
+  Tamam $mesaj; $true
+}
+
+function NicDegisecek($k) {
+  foreach ($p in @(Get-NetAdapterAdvancedProperty -Name $k.Name)) {
+    $gecerli = @($p.ValidRegistryValues | ForEach-Object { [string]$_ }); $simdi = [string](@($p.RegistryValue)[0])
+    $hedef = $null
+    if ($NicTasarruf -contains $p.RegistryKeyword) { $hedef = '0' }
+    elseif ((KablosuzMu $k) -and $p.RegistryKeyword -match '^\*?RoamAggressiveness$') {   # Wi-Fi'nin oyun ortasında başka ağ araması
+      $hedef = @($gecerli | Where-Object { $_ -match '^\d+$' } | Sort-Object { [int]$_ } | Select-Object -First 1)[0]
+    }
+    if ($null -ne $hedef -and $simdi -ne $hedef -and $gecerli -contains $hedef) { [pscustomobject]@{ Kw = $p.RegistryKeyword; Ad = $p.DisplayName; Eski = $simdi; Hedef = $hedef } }
+  }
+}
+function NicSinifYolu($k) {
+  foreach ($a in @(Get-ChildItem -LiteralPath $NicSinif)) {
+    if ($a.PSChildName -match '^\d{4}$' -and (Get-ItemProperty -LiteralPath $a.PSPath -Name NetCfgInstanceId).NetCfgInstanceId -eq $k.InterfaceGuid) { return "$NicSinif\$($a.PSChildName)" }
+  }
+}
+
+function DropTara {
+  Yaz ''
+  Yaz 'Drop testi: modem ve internet 15 saniye ölçülüyor...' 'Cyan'
+  $script:DropAg = DropKartlar
+  $gw = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1).NextHop
+  $Sis.Modem = $gw
+  $ping = New-Object System.Net.NetworkInformation.Ping; $m = @(); $n = @(); $dpc = 0
+  for ($i = 0; $i -lt 40; $i++) {
+    if ($gw) { $m += PingAt $ping $gw 500 }
+    $n += PingAt $ping '1.1.1.1' 1000
+    if ($i % 8 -eq 0) { $dpc = [math]::Max($dpc, (PerfOrnek)) }
+    Start-Sleep -Milliseconds 200
+  }
+  $mOk = @($m | Where-Object { $_ -ge 0 }); $nOk = @($n | Where-Object { $_ -ge 0 })
+  $mKayip = $m.Count - $mOk.Count; $nKayip = $n.Count - $nOk.Count
+  $mMax = [int]($mOk | Measure-Object -Maximum).Maximum; $nMax = [int]($nOk | Measure-Object -Maximum).Maximum; $nMed = Ortanca $nOk
+  $Sis.DropTest = "modem ($gw): ortanca $(Ortanca $mOk) ms, en kötü $mMax ms, kayıp $mKayip/$($m.Count) · internet: ortanca $nMed ms, en kötü $nMax ms, kayıp $nKayip/$($n.Count)"
+  if ($gw -and ($mKayip -ge 2 -or $mMax -ge 50)) { Bulgu 3 'Modem ile bilgisayar arasında takılma var' $Sis.DropTest 'Drop ev içinden: Wi-Fi ise kablo kullan; kabloysa kabloyu ve modem portunu değiştir.'; $script:Tampon = $true }
+  elseif ($gw -and ($mKayip -eq 1 -or $mMax -ge 20)) { Bulgu 2 'Modem bağlantısında hafif sıçrama var' $Sis.DropTest 'Oyun içi ölçüm netleştirecek.' }
+  if ($nKayip -ge 2 -or ($nOk.Count -and $nMax - $nMed -ge 50)) { Bulgu 3 'İnternet hattında sıçrama / paket kaybı var' $Sis.DropTest 'FPS düşmeden gelen drop''un tipik sebebi.'; $script:Tampon = $true }
+  elseif ($nKayip -eq 1) { Bulgu 2 'İnternette tek paket kaybı görüldü' $Sis.DropTest ''; $script:Tampon = $true }
+  elseif (-not ($gw -and ($mKayip -or $mMax -ge 20))) { Bulgu 0 "Kısa testte modem ve internet temiz ($($Sis.DropTest))" }
+  if ($dpc -ge 5) { Bulgu 3 "Sürücü gecikmesi yüksek (boştayken %$dpc)" 'Bir sürücü (genelde ağ, ses veya USB) işlemciyi anlık kilitliyor: FPS sayacına yansımayan takılma yapar.' 'Ağ kartı, ses ve yonga seti (chipset) sürücülerini anakart/laptop üreticisinin sitesinden güncelle.' }
+
+  foreach ($k in $script:DropAg) {
+    if (KablosuzMu $k) {
+      $w = "$(netsh wlan show interfaces)"
+      if ($w -match '(?:Signal|Sinyal)\s*:\s*(\d+)\s*%' -and [int]$Matches[1] -lt 70) { Bulgu 2 "Wi-Fi sinyali zayıf (%$($Matches[1]))" 'Zayıf sinyal anlık kayıp ve ping sıçraması yapar.' 'Modeme yaklaş ya da kablo kullan.' }
+      if ($w -match '(?:Channel|Kanal)\s*:\s*(\d+)' -and [int]$Matches[1] -le 14) { Bulgu 2 '2.4 GHz Wi-Fi kullanılıyor' 'Komşu ağlar, bluetooth ve mikrodalga ile karışır; anlık ping sıçraması yapar.' 'Modemin 5 GHz ağına bağlan (adı genelde sonu -5G olan ağ).' }
+    } elseif ($k.ReceiveLinkSpeed -and $k.ReceiveLinkSpeed -le 100000000) { Bulgu 2 "Kablolu bağlantı $($k.LinkSpeed) hızında" 'Gigabit kart 100 Mbps''de çalışıyorsa kablo ya da modem portu arızalı olabilir.' 'Kabloyu değiştir (Cat5e/Cat6), modemde başka porta tak.' }
+    $deg = @(NicDegisecek $k)
+    if ($deg.Count) { Bulgu 2 "Ağ kartında güç tasarrufu açık ($($k.Name))" (($deg | ForEach-Object { "$($_.Ad) ($($_.Kw)) = $($_.Eski)" }) -join "`n") 'Kapatılacak (internet birkaç saniye kesilip geri gelir).' }
+  }
+  $u = GucOku $GucUsb[0] $GucUsb[1]
+  if ($u -and $u.AC -ne 0) { Bulgu 1 'USB seçmeli askıya alma açık' 'Fare, klavye veya kulaklık anlık uykuya geçip takılma yapabilir.' 'Kapatılacak.' }
+  $p = GucOku $GucPcie[0] $GucPcie[1]
+  if ($p -and $p.AC -ne 0) { Bulgu 1 'PCI Express güç tasarrufu açık' 'Ekran kartı ve ağ kartı tasarruftan uyanırken anlık gecikme olur.' 'Kapatılacak.' }
+  ElleEkle 'Steam > Ayarlar > İndirmeler: "Oyun oynarken indirmeye izin ver" KAPALI olsun.'
+  ElleEkle 'Oynarken evde biri film izliyor, bir şey indiriyor ya da yayın açıyorsa modem dolar ve drop yapar. Drop saatlerini rapordakilerle karşılaştır.'
+  if (-not $script:Tampon) { ElleEkle 'Drop anında sağ üstte kayıp (loss) kırmızı oluyorsa: CS2 > Ayarlar > Oyun > paket kaybı arabelleği (buffering) = 1 paket.' }
+}
+
+function DropDuzelt {
+  Yaz ''
+  Yaz '---------------- DROP DÜZELTMELERİ ----------------' 'Cyan'
+  if (Get-Process cs2) { Olmadi 'CS2 açık: ağ kartı ayarları atlandı (internet birkaç saniye kesilir). Oyunu kapatıp aracı tekrar çalıştır.' }
+  else {
+    foreach ($k in $script:DropAg) {
+      try {
+        $degisen = @()
+        foreach ($d in @(NicDegisecek $k)) {
+          YedekEkle @{ Anahtar = "nic|$($k.InterfaceDescription)|$($d.Kw)"; Tur = 'nic'; Kart = $k.InterfaceDescription; Kw = $d.Kw; Ad = $d.Ad; Deger = $d.Eski }
+          if (-not $Deneme) { Set-NetAdapterAdvancedProperty -InterfaceDescription $k.InterfaceDescription -RegistryKeyword $d.Kw -RegistryValue $d.Hedef -NoRestart -ErrorAction Stop }
+          $degisen += $d.Ad
+        }
+        $sy = NicSinifYolu $k
+        if ($sy -and (RegYaz $sy 'PnPCapabilities' 24 'DWord')) { $degisen += 'Windows''un ağ kartını uyutması' }
+        if ($degisen.Count) {
+          if (-not $Deneme) { Yaz '  Ağ kartı yeniden başlatılıyor, internet birkaç saniye kesilecek...' 'DarkGray'; Restart-NetAdapter -InterfaceDescription $k.InterfaceDescription -Confirm:$false -ErrorAction Stop }
+          Tamam "Ağ kartı güç tasarrufu kapatıldı ($($k.Name)): $($degisen -join ', ')."
+        } else { Zaten "Ağ kartı ($($k.Name)) güç tasarrufu zaten kapalı." }
+      } catch { Olmadi "Ağ kartı $($k.Name): $($_.Exception.Message)" }
+    }
+  }
+  try {
+    $a = GucAyarla $GucUsb 0 'USB seçmeli askıya alma kapatıldı (fare/kulaklık anlık uyumaz).' 'USB askıya alma zaten kapalı.'
+    $b = GucAyarla $GucPcie 0 'PCI Express güç tasarrufu kapatıldı.' 'PCI Express güç tasarrufu zaten kapalı.'
+    $c = $false
+    if (@($script:DropAg | Where-Object { KablosuzMu $_ }).Count) { $c = GucAyarla $GucWifi 0 'Wi-Fi güç tasarrufu kapatıldı (En yüksek performans).' 'Wi-Fi güç tasarrufu zaten kapalı.' }
+    if (($a -or $b -or $c) -and -not $Deneme) { [void](powercfg /setactive SCHEME_CURRENT) }
+  } catch { Olmadi "Güç ayarları: $($_.Exception.Message)" }
+}
+
+# ardışık kötü ölçümleri tek olaya toplar (aradaki 3 iyi ölçüm aynı olay sayılır)
+function Olaylar($ornekler, [scriptblock]$kotu, [string]$alan) {
+  $liste = New-Object System.Collections.ArrayList; $son = $null; $bosluk = 99
+  foreach ($o in $ornekler) {
+    if (& $kotu $o) {
+      $v = $o.$alan
+      if ($son -and $bosluk -le 3) { $son.Adet++; if ($v -lt 0 -or ($son.Kotu -ge 0 -and $v -gt $son.Kotu)) { $son.Kotu = $v } }
+      else { $son = @{ Bas = $o.Z; Kotu = $v; Adet = 1 }; [void]$liste.Add($son) }
+      $bosluk = 0
+    } else { $bosluk++ }
+  }
+  $liste
+}
+function OlayMetin($olaylar, [string]$birim) {
+  $s = @($olaylar | Select-Object -First 12 | ForEach-Object { '{0:HH:mm:ss}  {1}' -f $_.Bas, $(if ($_.Kotu -lt 0) { 'bağlantı koptu (paket kaybı)' } else { "$($_.Kotu) $birim" }) })
+  if ($olaylar.Count -gt 12) { $s += "... ve $($olaylar.Count - 12) kez daha" }
+  $s -join "`n"
+}
+
+function Izle {
+  Yaz ''
+  Yaz '================ OYUN İÇİ ÖLÇÜM ================' 'Cyan'
+  if ($IzleSn -le 0) {
+    Yaz 'Şimdi CS2''yi aç ve 1-2 maç normal oyna. Bu pencereyi KAPATMA (alta alabilirsin).' 'White'
+    Yaz 'Program oyun boyunca modemi, interneti ve sürücüleri izler, drop anlarını saatiyle yazar.' 'White'
+    Yaz 'Oyunu kapatınca rapor kendiliğinden açılır. Ölçüm istemiyorsan ENTER''a bas.' 'DarkGray'
+    while (-not (Get-Process cs2)) { if (TusVar) { return }; Start-Sleep -Milliseconds 500 }
+    Yaz 'CS2 açıldı, ölçüm başladı (bitirmek için oyunu kapat ya da burada ENTER).' 'Green'
+  }
+  try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}
+  $gw = $Sis.Modem; $ping = New-Object System.Net.NetworkInformation.Ping
+  $orn = New-Object System.Collections.ArrayList; $dpcOrn = New-Object System.Collections.ArrayList; $yeni = New-Object System.Collections.ArrayList
+  $gormus = @{}; $cpuOnce = @{}; $cpuAgir = @{}; $cekirdek = [Environment]::ProcessorCount
+  foreach ($p in (Get-Process)) { $gormus[$p.Name] = $true; if ($p.CPU) { $cpuOnce[$p.Id] = $p.CPU } }
+  $gurultu = '^(conhost|svchost|RuntimeBroker|backgroundTaskHost|SearchProtocolHost|SearchFilterHost|WmiPrvSE|dllhost|smartscreen|taskhostw|audiodg|WerFault|consent|steamwebhelper|msedgewebview2|CompPkgSrv|powershell|cs2)$'
+  $sure = [Diagnostics.Stopwatch]::StartNew(); $sonCpu = 0.0; $tur = 0; $mK = 0; $nK = 0
+  while ($true) {
+    $tur++
+    $m = if ($gw) { PingAt $ping $gw 400 } else { $null }
+    $n = PingAt $ping '1.1.1.1' 800
+    [void]$orn.Add([pscustomobject]@{ Z = Get-Date; M = $m; N = $n })
+    if ($null -ne $m -and $m -lt 0) { $mK++ }; if ($n -lt 0) { $nK++ }
+    if ($tur % 5 -eq 0) { $d = PerfOrnek; if ($d -ge 0) { [void]$dpcOrn.Add([pscustomobject]@{ Z = Get-Date; D = $d }) } }
+    if ($tur % 30 -eq 0) {
+      $gecen = $sure.Elapsed.TotalSeconds - $sonCpu; $sonCpu = $sure.Elapsed.TotalSeconds
+      foreach ($p in (Get-Process)) {
+        if (-not $gormus.ContainsKey($p.Name)) { $gormus[$p.Name] = $true; if ($p.Name -notmatch $gurultu) { [void]$yeni.Add("$(Get-Date -Format 'HH:mm:ss')  $($p.Name)") } }
+        if ($p.CPU -and $cpuOnce.ContainsKey($p.Id) -and $p.Name -notmatch '^(Idle|System|dwm|audiodg|powershell|cs2)$' -and $gecen -gt 0) {
+          $y = [math]::Round(($p.CPU - $cpuOnce[$p.Id]) / $gecen / $cekirdek * 100)
+          if ($y -ge 10 -and (-not $cpuAgir.ContainsKey($p.Name) -or $cpuAgir[$p.Name] -lt $y)) { $cpuAgir[$p.Name] = $y }
+        }
+        if ($p.CPU) { $cpuOnce[$p.Id] = $p.CPU }
+      }
+    }
+    $mYaz = if ($null -eq $m) { '-' } elseif ($m -lt 0) { 'YOK' } else { $m }; $nYaz = if ($n -lt 0) { 'YOK' } else { $n }
+    Write-Host -NoNewline ("`r  {0:hh\:mm\:ss}  modem {1,4} ms  internet {2,4} ms  kayıp: modem {3}, internet {4}   " -f $sure.Elapsed, $mYaz, $nYaz, $mK, $nK)
+    if ($IzleSn -gt 0) { if ($sure.Elapsed.TotalSeconds -ge $IzleSn) { break } }
+    elseif (-not (Get-Process cs2)) { break }
+    if (TusVar) { break }
+    Start-Sleep -Milliseconds 300
+  }
+  Write-Host ''
+  try { (Get-Process -Id $PID).PriorityClass = 'Normal' } catch {}
+
+  $mOk = @($orn | Where-Object { $null -ne $_.M -and $_.M -ge 0 } | ForEach-Object { $_.M }); $nOk = @($orn | Where-Object { $_.N -ge 0 } | ForEach-Object { $_.N })
+  $mMed = Ortanca $mOk; $nMed = Ortanca $nOk; $mSinir = [math]::Max(25, $mMed * 4); $nSinir = $nMed + 45
+  $mOlay = @(Olaylar $orn { param($o) $null -ne $o.M -and ($o.M -lt 0 -or $o.M -gt $mSinir) } 'M')
+  $nOlay = @(Olaylar $orn { param($o) ($o.N -lt 0 -or $o.N -gt $nSinir) -and -not ($null -ne $o.M -and ($o.M -lt 0 -or $o.M -gt $mSinir)) } 'N')
+  $dOlay = @(Olaylar $dpcOrn { param($o) $o.D -ge 5 } 'D')
+  $dk = [math]::Round($sure.Elapsed.TotalMinutes, 1)
+  $Sis.Oyun = "$dk dk · modem ortanca $mMed ms, internet ortanca $nMed ms · kayıp: modem $mK, internet $nK / $($orn.Count) ölçüm"
+  if ($dk -lt 3) { Bulgu 1 'Oyun içi ölçüm kısa sürdü' "$dk dakika" 'Güvenilir sonuç için aracı tekrar çalıştırıp en az 1 maç oyna.' }
+  $sebep = $false
+  if ($mOlay.Count -ge 2) {
+    $sebep = $true
+    $oneri = if ($Sis.Baglanti -eq 'Wi-Fi') { 'Wi-Fi takılıyor: kabloyla bağlan. Olmuyorsa modeme yaklaş, 5 GHz ağa geç, modemi yeniden başlat.' } else { 'Kablo ya da modem portu sorunlu: kabloyu değiştir, modemde başka porta tak, modemi yeniden başlat.' }
+    Bulgu 3 "DROP SEBEBİ: EV İÇİ BAĞLANTI (modem ile bilgisayar arası), $($mOlay.Count) kez" (OlayMetin $mOlay 'ms') $oneri
+  }
+  if ($nOlay.Count -ge 2) {
+    $sebep = $true
+    Bulgu 3 "DROP SEBEBİ: İNTERNET HATTI (modem sağlam, dışarısı sıçrıyor), $($nOlay.Count) kez" (OlayMetin $nOlay 'ms') 'Oynarken evde indirme, video, yayın veya güncelleme varsa drop yapar. Modemi yeniden başlat. Sürerse internet sağlayıcını ara: "ping sıçraması ve paket kaybı var" de, bu saatleri söyle.'
+  }
+  if ($dOlay.Count -ge 2) {
+    $sebep = $true
+    Bulgu 3 "DROP SEBEBİ: SÜRÜCÜ GECİKMESİ (DPC), $($dOlay.Count) kez" (OlayMetin $dOlay '%') 'Bir sürücü işlemciyi anlık kilitliyor, FPS sayacına yansımadan takılma yapar. Ağ kartı, ses ve yonga seti (chipset) sürücülerini üreticinin sitesinden güncelle; sürerse LatencyMon ile hangi sürücü olduğuna bakılır.'
+  }
+  if ($cpuAgir.Count) { Bulgu 2 'Oyun sırasında işlemciyi yiyen programlar' (($cpuAgir.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key): %$($_.Value)" }) -join "`n") 'Oynarken bunları kapat.' }
+  if ($yeni.Count) { Bulgu 1 'Oyun sırasında açılan programlar' ((@($yeni) | Select-Object -First 15) -join "`n") 'Drop saatleriyle aynıysa sebep bu program olabilir (güncelleme, virüs taraması, yedekleme).' }
+  if (-not $sebep) {
+    Bulgu 0 'Oyun boyunca modem, internet ve sürücüler temiz' $Sis.Oyun
+    ElleEkle 'Oyun içi ölçüm temiz: drop bu bilgisayarın ağından değil. Drop anında sağ üstte ping veya kayıp kırmızıysa sorun Valve sunucusu ya da yol (rota): başka bölgede oyna. Hiçbiri kırmızı değilse fareyi 1000 Hz yap ve CS2 dosyalarını doğrula (Steam > CS2 > Özellikler > Yüklü dosyalar > Doğrula).'
+  }
+}
+
 # ---------- geri alma ----------
 function GeriAl {
   if (-not $Yedek.Count) { Yaz 'Geri alınacak bir şey yok (yedek bulunamadı).' 'Yellow'; return }
@@ -572,7 +789,16 @@ function GeriAl {
             $deger = if ($y.Tip -eq 'DWord') { [int]$y.Deger } else { $y.Deger }
             if (-not $Deneme) { [Microsoft.Win32.Registry]::SetValue((TamYol $y.Yol), $y.Ad, $deger, [Microsoft.Win32.RegistryValueKind]$y.Tip) }
           } elseif (-not $Deneme) { $k = RegAc $y.Yol $true; if ($k) { $k.DeleteValue($y.Ad, $false); $k.Close() } }
+          if ($y.Yol -like '*4d36e972-e325-11ce-bfc1-08002be10318*') { $agYeniden = $true }
           Tamam "Kayıt defteri eski haline döndü: $(Split-Path $y.Yol -Leaf) \ $($y.Ad)"
+        }
+        'nic' {
+          if (-not $Deneme) { Set-NetAdapterAdvancedProperty -InterfaceDescription $y.Kart -RegistryKeyword $y.Kw -RegistryValue $y.Deger -NoRestart -ErrorAction Stop }
+          $agYeniden = $true; Tamam "Ağ kartı ayarı eski haline döndü: $($y.Ad)"
+        }
+        'guc' {
+          if (-not $Deneme) { [void](powercfg /setacvalueindex $y.Plan $y.Alt $y.Ayar $y.AC); [void](powercfg /setdcvalueindex $y.Plan $y.Alt $y.Ayar $y.DC) }
+          $gucYeniden = $true; Tamam 'Güç ayarı eski haline döndü (USB / PCI Express / Wi-Fi tasarrufu).'
         }
         'plan' { if (-not $Deneme) { [void](powercfg /setactive $y.Guid) }; Tamam 'Güç planı eski haline döndü.' }
         'dosya' {
@@ -585,20 +811,24 @@ function GeriAl {
       }
     } catch { Olmadi "$($y.Tur) $($y.Ad) $($y.Yol): $($_.Exception.Message)" }
   }
+  if ($gucYeniden -and -not $Deneme) { [void](powercfg /setactive SCHEME_CURRENT) }
+  if ($agYeniden -and -not $Deneme) { Yaz 'Ağ kartı yeniden başlatılıyor, internet birkaç saniye kesilecek...' 'DarkGray'; DropKartlar | Restart-NetAdapter -Confirm:$false }
   if (-not $Deneme) { Rename-Item -LiteralPath $YedekDosya -NewName ('yedek_geri_alindi_{0:yyyyMMdd_HHmm}.json' -f (Get-Date)) }
   Yaz 'Sanal bellek ayarı ve geri yükleme noktası olduğu gibi bırakıldı.' 'DarkGray'
 }
 
 # ---------- rapor ----------
-function Rapor {
-  $dosya = Join-Path $Cikti ('CS2_FPS_Rapor_{0:yyyyMMdd_HHmm}.html' -f (Get-Date))
+function Rapor([bool]$ac = $true) {
+  if (-not $script:RaporDosya) { $script:RaporDosya = Join-Path $Cikti ('CS2_{0}_Rapor_{1:yyyyMMdd_HHmm}.html' -f $(if ($Mod -eq 'drop') { 'Drop' } else { 'FPS' }), (Get-Date)) }
+  $dosya = $script:RaporDosya
   $renk = @('#2e7d32', '#546e7a', '#ef6c00', '#c62828'); $etiket = @('İYİ', 'BİLGİ', 'UYARI', 'SORUN')
   $h = New-Object Text.StringBuilder
   [void]$h.Append('<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><title>CS2 FPS Raporu</title><style>body{font-family:Segoe UI,Arial,sans-serif;background:#121212;color:#ddd;max-width:960px;margin:24px auto;padding:0 16px;line-height:1.5}h1{color:#ffb300;margin-bottom:0}h2{border-bottom:1px solid #333;padding-bottom:4px;margin-top:32px}table{border-collapse:collapse}td{padding:3px 12px 3px 0;vertical-align:top}td:first-child{color:#999}.b{display:inline-block;color:#fff;border-radius:4px;padding:0 8px;font-size:12px;font-weight:600;margin-right:8px}.k{background:#1c1c1c;border-radius:6px;padding:10px 14px;margin:8px 0}.d{color:#9e9e9e;white-space:pre-line}.o{color:#ffcc80}li{margin:6px 0}.n{color:#888}</style></head><body>')
   [void]$h.Append("<h1>CS2 FPS Raporu</h1><p class='n'>$(Get-Date -Format 'dd.MM.yyyy HH:mm') &middot; CS2 FPS Optimizer $Surum$(if ($Deneme) { ' &middot; DENEME MODU (hiçbir şey değiştirilmedi)' })</p>")
   [void]$h.Append('<h2>Bilgisayar</h2><table>')
   foreach ($satir in @(@('Windows', $Sis.Win), @('İşlemci', "$($Sis.Cpu) ($($Sis.CpuDetay))"), @('Ekran kartı', $Sis.Gpu), @('RAM', $Sis.Ram), @('Monitör', $Sis.Ekran),
-      @('Güç planı', $Sis.PlanAd), @('Donanım GPU zamanlaması', $Sis.Hags), @('İnternet', "$($Sis.Baglanti), $($Sis.Ag)"), @('CS2', "$($Sis.Cs2) $(if ($Sis.Cs2Disk) { "($($Sis.Cs2Disk))" })"), @('CS2 grafik', $Sis.Cs2Grafik))) {
+      @('Güç planı', $Sis.PlanAd), @('Donanım GPU zamanlaması', $Sis.Hags), @('İnternet', "$($Sis.Baglanti), $($Sis.Ag)"), @('CS2', "$($Sis.Cs2) $(if ($Sis.Cs2Disk) { "($($Sis.Cs2Disk))" })"), @('CS2 grafik', $Sis.Cs2Grafik),
+      @('Drop testi', $Sis.DropTest), @('Oyun içi ölçüm', $Sis.Oyun))) {
     if ($satir[1]) { [void]$h.Append("<tr><td>$(HtmlKac $satir[0])</td><td>$(HtmlKac $satir[1])</td></tr>") }
   }
   [void]$h.Append('</table>')
@@ -621,7 +851,7 @@ function Rapor {
   }
   [void]$h.Append('</body></html>')
   [IO.File]::WriteAllText($dosya, $h.ToString(), (New-Object Text.UTF8Encoding $true))
-  if (-not $Acma) { Start-Process $dosya }
+  if ($ac -and -not $Acma) { Start-Process $dosya }
   $dosya
 }
 
@@ -634,8 +864,9 @@ if ($Mod -eq 'geri') { GeriAl }
 else {
   SteamBul
   Tara
+  if ($Mod -eq 'drop') { DropTara }
   Ozet
-  if ($Mod -eq 'tektus') {
+  if ($Mod -in 'tektus', 'drop') {
     if (-not $Admin -and -not $Deneme) { Yaz ''; Yaz 'Yönetici izni yok, düzeltme yapılamadı. Pencereyi kapat, CS2_FPS_OPTIMIZE dosyasına tekrar çift tıkla ve çıkan pencerede EVET de.' 'Red' }
     else {
       if (Get-Process cs2) { Yaz ''; Yaz 'CS2 açık! En iyi sonuç için önce oyunu kapat.' 'Yellow' }
@@ -643,6 +874,14 @@ else {
       Yaz 'Düzeltmeleri uygulamak için ENTER''a bas (vazgeçmek için pencereyi kapat).' 'White'
       if (-not $Deneme) { [void](Read-Host) }
       Duzelt
+      if ($Mod -eq 'drop') {
+        DropDuzelt
+        [void](Rapor $false)   # pencere ölçüm sırasında kapanırsa da rapor kalsın
+        $once = $Bulgular.Count
+        Izle
+        $renk = @('Green', 'Gray', 'Yellow', 'Red')
+        foreach ($b in @($Bulgular | Select-Object -Skip $once | Sort-Object Seviye -Descending)) { Yaz "  $($b.Baslik)" $renk[$b.Seviye]; if ($b.Seviye -ge 2 -and $b.Detay) { foreach ($s in ($b.Detay -split "`n")) { Yaz "      $s" 'DarkGray' } } }
+      }
     }
   }
   $rapor = Rapor
@@ -654,5 +893,6 @@ else {
   Yaz ''
   Yaz "Rapor: $rapor" 'Cyan'
   if ($YenidenBaslat) { Yaz 'Bilgisayarı yeniden başlat.' 'Magenta' }
+  elseif ($Mod -eq 'drop') { Yaz 'Bitti. Drop sürerse rapor dosyasını gönder (Masaüstü\CS2_FPS).' 'Green' }
   elseif ($Mod -eq 'tektus' -and $Yapilanlar.Count) { Yaz 'Bitti. CS2''yi açıp dene; en iyi sonuç için bilgisayarı bir kez yeniden başlat.' 'Green' }
 }

@@ -1,6 +1,13 @@
 CS2 FPS OPTIMIZER
 =================
 
+OYUNDA DROP VAR AMA SAG USTTEKI FPS KIRMIZI OLMUYORSA:
+  CS2_DROP_COZ.bat dosyasina cift tikla, EVET de, ENTER'a bas.
+  Program her seyi duzeltir (FPS ayarlari + ag karti / USB / PCI Express guc tasarrufu).
+  Sonra pencereyi KAPATMADAN CS2'yi ac, 1-2 mac oyna, oyunu kapat.
+  Rapor acilir: drop'un sebebi modem mi, internet hatti mi, surucu mu, saatleriyle yazar.
+  Drop surerse o rapor dosyasini gonder (Masaustu\CS2_FPS).
+
 1) ZIP dosyasina sag tikla > "Tumunu ayikla".
 2) Klasordeki CS2_FPS_OPTIMIZE.bat dosyasina cift tikla.
    - "Windows bilgisayarinizi korudu" cikarsa: "Ek bilgi" > "Yine de calistir".

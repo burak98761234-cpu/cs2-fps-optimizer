@@ -13,6 +13,18 @@ Counter-Strike 2'de FPS düşüşü ve drop için tek tuşla tarama ve düzeltme
 
 Geri almak için `GERI_AL.bat`. Rapor, kayıt ve yedek: `Masaüstü\CS2_FPS`.
 
+## Drop var ama FPS sayacı kırmızı olmuyorsa: `CS2_DROP_COZ.bat`
+
+FPS sayacı ortalama gösterir; ağdaki sıçrama/paket kaybı ve sürücü kaynaklı kısa kilitlenmeler onu kırmızıya çevirmez.
+`CS2_DROP_COZ.bat` yukarıdaki her şeyi yapar, ek olarak:
+- Modem ve interneti ayrı ayrı ölçer (ping, sıçrama, kayıp), Wi-Fi sinyali/2.4 GHz, kablo hızı, boştaki DPC gecikmesi
+- Ağ kartı güç tasarrufunu kapatır (Enerji Tasarruflu Ethernet, Yeşil Ethernet, Gigabit Lite, Windows'un kartı uyutması; Wi-Fi'de dolaşma araması en düşük)
+- USB seçmeli askıya alma, PCI Express ve Wi-Fi güç tasarrufu kapalı
+- Kısa testte kayıp görürse CS2 paket kaybı arabelleği 1 (`cl_net_buffer_ticks 1`)
+- Pencere açık kalırken oyun boyunca modem, internet, DPC gecikmesi ve arka plan programlarını izler; oyun kapanınca drop'un sebebini saatleriyle rapora yazar
+
+Hepsi `GERI_AL.bat` ile geri alınır.
+
 ## Ne yapar
 
 **Tarar:** ekran kartı sürücüsü, RAM (miktar, XMP/EXPO, tek kanal), sanal bellek, güç planı, monitör Hz,
