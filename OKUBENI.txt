@@ -1,6 +1,15 @@
 CS2 FPS OPTIMIZER
 =================
 
+PING ANLIK YUKSELIP DUSUYORSA (TAKILMA INTERNETTEN):
+  CS2_PING_COZ.bat dosyasina cift tikla, EVET de, ENTER'a bas.
+  Once 1 dakika olcer (Valve sunuculari, hattin her adimi, modemin yuk altindaki pingi),
+  sonra duzeltir (ag karti/Wi-Fi guc tasarrufu, Windows Update bant siniri, CS2 paket onceligi,
+  Wi-Fi'de oyun sirasinda arka plan taramasi kapali, CS2 paket arabellegi).
+  Sonra pencereyi KAPATMADAN CS2'yi ac, 1-2 mac oyna, oyunu kapat.
+  Rapor sebebi yazar: ev ici mi, evdeki diger cihazlar mi, bu bilgisayarin indirmesi mi,
+  internet saglayici mi. Saglayicidaysa raporda telefonda okunacak hazir sikayet metni var.
+
 OYUNDA DROP VAR AMA SAG USTTEKI FPS KIRMIZI OLMUYORSA:
   CS2_DROP_COZ.bat dosyasina cift tikla, EVET de, ENTER'a bas.
   Program her seyi duzeltir (FPS ayarlari + ag karti / USB / PCI Express guc tasarrufu).

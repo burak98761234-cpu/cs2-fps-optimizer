@@ -25,6 +25,25 @@ FPS sayacı ortalama gösterir; ağdaki sıçrama/paket kaybı ve sürücü kayn
 
 Hepsi `GERI_AL.bat` ile geri alınır.
 
+## Ping anlık yükselip düşüyorsa: `CS2_PING_COZ.bat`
+
+`CS2_DROP_COZ.bat`'ın yaptığı her şey, ek olarak:
+
+**Ölçer (~1 dk):**
+- Valve'in CS2 röle sunucularına gerçek ping (Steam SDR listesi), en yakın 6 bölge
+- Hat analizi: 1.1.1.1'e kadar her adımın kaybı/sıçraması; sorunun başladığı yer (ev içi, sağlayıcının yakın hattı, sağlayıcının omurgası), çift NAT
+- Bu bilgisayarın boştaki internet trafiği, Steam indirmesi, Windows Update, OneDrive/Epic/Battle.net vb.
+- Bufferbloat: hat indirme ve yüklemeyle dolarken ping ne kadar şişiyor (Cloudflare hız sunucusu, ~20 sn)
+- Wi-Fi kanal kalabalığı ve en boş kanal, bluetooth çakışması, VPN/sanal ağ, eski ağ kartı sürücüsü
+
+**Düzeltir (hepsi yedeklenir):**
+- Windows Update: eşler arası yükleme kapalı, arka planda hattın en fazla %20'si
+- CS2 paketlerine DSCP 46 öncelik etiketi (QoS ilkesi)
+- Wi-Fi'de: CS2 açıkken arka plan ağ taraması kapalı (görev zamanlayıcıda `CS2 WiFi Koruma`; oyun kapanınca ya da Wi-Fi koparsa geri açar)
+- CS2: `cl_net_buffer_ticks 1`, `mm_dedicated_search_maxping` (en yakın sunucu pingi + 40, en az 80)
+
+**Oyun sırasında:** modem, internet, Valve sunucusu pingi ve bu bilgisayarın trafiği izlenir. Sıçrama anında bu bilgisayar 500 KB/s üstü veri aktarıyorsa sebep o; değilse ve modem yük altında şişiyorsa evdeki diğer cihazlar; o da değilse sağlayıcı. Sağlayıcıdaysa rapora ölçümlerle hazır şikâyet metni yazılır.
+
 ## Ne yapar
 
 **Tarar:** ekran kartı sürücüsü, RAM (miktar, XMP/EXPO, tek kanal), sanal bellek, güç planı, monitör Hz,

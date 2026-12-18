@@ -3,7 +3,7 @@
 # Her değişiklik Masaüstü\CS2_FPS\yedek.json dosyasına yedeklenir; GERI_AL.bat hepsini eski haline döndürür.
 # Programları kapatmaz, sürücü kurmaz, BIOS'a dokunmaz, internetten bir şey indirmez.
 param(
-  [ValidateSet('tektus', 'tara', 'geri', 'drop')][string]$Mod = 'tektus',
+  [ValidateSet('tektus', 'tara', 'geri', 'drop', 'ping')][string]$Mod = 'tektus',
   [switch]$Deneme,   # hiçbir şeyi değiştirmez, sadece ne yapacağını yazar (test için)
   [int]$IzleSn = 0,  # test için: CS2'yi beklemeden bu kadar saniye oyun içi ölçüm yapar
   [switch]$Acma,     # raporu tarayıcıda açma
@@ -13,7 +13,7 @@ param(
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
-$Surum = '1.1'
+$Surum = '1.2'
 [void](New-Item -ItemType Directory -Force -Path $Cikti)
 $YedekDosya = Join-Path $Cikti 'yedek.json'
 $Log = Join-Path $Cikti 'islemler.txt'
@@ -502,7 +502,8 @@ function Duzelt {
           'cl_hud_telemetry_frametime_show 2              // sag ustte FPS'
           'cl_hud_telemetry_ping_show 2                   // sag ustte ping'
           'cl_hud_telemetry_net_misdelivery_show 2        // sag ustte paket kaybi'
-          if ($script:Tampon) { 'cl_net_buffer_ticks 1                          // paket kaybinda takilmayi yumusatir (drop testi kayip buldu)' }
+          if ($script:Tampon) { 'cl_net_buffer_ticks 1                          // ping sicramasi / paket kaybinda takilmayi yumusatir' }
+          if ($script:EnIyiRole) { "mm_dedicated_search_maxping $([math]::Max(80, [math]::Ceiling(($script:EnIyiRole.Ping + 40) / 10) * 10))                 // uzak, yuksek pingli sunuculara dusme" }
           'echo "CS2 FPS Optimizer ayarlari yuklendi"'
         ) -join "`r`n"
         DosyaYaz (Join-Path $Sis.Cfg 'cs2fps.cfg') ($cfg + "`r`n")
@@ -716,11 +717,15 @@ function Izle {
   foreach ($p in (Get-Process)) { $gormus[$p.Name] = $true; if ($p.CPU) { $cpuOnce[$p.Id] = $p.CPU } }
   $gurultu = '^(conhost|svchost|RuntimeBroker|backgroundTaskHost|SearchProtocolHost|SearchFilterHost|WmiPrvSE|dllhost|smartscreen|taskhostw|audiodg|WerFault|consent|steamwebhelper|msedgewebview2|CompPkgSrv|powershell|cs2)$'
   $sure = [Diagnostics.Stopwatch]::StartNew(); $sonCpu = 0.0; $tur = 0; $mK = 0; $nK = 0
+  $sonB = AgBayt; $sonT = 0.0; $hiz = 0   # bu bilgisayarın kendi internet trafiği (KB/s)
+  $valve = New-Object System.Collections.ArrayList; $vp = '-'   # en yakın Valve sunucusuna ping (oyun pingine en yakın değer)
   while ($true) {
     $tur++
     $m = if ($gw) { PingAt $ping $gw 400 } else { $null }
     $n = PingAt $ping '1.1.1.1' 800
-    [void]$orn.Add([pscustomobject]@{ Z = Get-Date; M = $m; N = $n })
+    if ($script:EnIyiRole -and $tur % 4 -eq 2) { $vp = PingAt $ping $script:EnIyiRole.Ip 800; if ($vp -ge 0) { [void]$valve.Add($vp) } }
+    if ($tur % 2 -eq 1) { $b = AgBayt; $t = $sure.Elapsed.TotalSeconds; if ($t -gt $sonT) { $hiz = [math]::Round(($b - $sonB) / ($t - $sonT) / 1KB) }; $sonB = $b; $sonT = $t }
+    [void]$orn.Add([pscustomobject]@{ Z = Get-Date; M = $m; N = $n; H = $hiz })
     if ($null -ne $m -and $m -lt 0) { $mK++ }; if ($n -lt 0) { $nK++ }
     if ($tur % 5 -eq 0) { $d = PerfOrnek; if ($d -ge 0) { [void]$dpcOrn.Add([pscustomobject]@{ Z = Get-Date; D = $d }) } }
     if ($tur % 30 -eq 0) {
@@ -735,7 +740,7 @@ function Izle {
       }
     }
     $mYaz = if ($null -eq $m) { '-' } elseif ($m -lt 0) { 'YOK' } else { $m }; $nYaz = if ($n -lt 0) { 'YOK' } else { $n }
-    Write-Host -NoNewline ("`r  {0:hh\:mm\:ss}  modem {1,4} ms  internet {2,4} ms  kayıp: modem {3}, internet {4}   " -f $sure.Elapsed, $mYaz, $nYaz, $mK, $nK)
+    Write-Host -NoNewline ("`r  {0:hh\:mm\:ss}  modem {1,4} ms  internet {2,4} ms  kayıp: modem {3}, internet {4}  Valve {6,4} ms  bu PC {5,5} KB/s   " -f $sure.Elapsed, $mYaz, $nYaz, $mK, $nK, $hiz, $(if ("$vp" -eq '-1') { 'YOK' } else { $vp }))
     if ($IzleSn -gt 0) { if ($sure.Elapsed.TotalSeconds -ge $IzleSn) { break } }
     elseif (-not (Get-Process cs2)) { break }
     if (TusVar) { break }
@@ -750,7 +755,7 @@ function Izle {
   $nOlay = @(Olaylar $orn { param($o) ($o.N -lt 0 -or $o.N -gt $nSinir) -and -not ($null -ne $o.M -and ($o.M -lt 0 -or $o.M -gt $mSinir)) } 'N')
   $dOlay = @(Olaylar $dpcOrn { param($o) $o.D -ge 5 } 'D')
   $dk = [math]::Round($sure.Elapsed.TotalMinutes, 1)
-  $Sis.Oyun = "$dk dk · modem ortanca $mMed ms, internet ortanca $nMed ms · kayıp: modem $mK, internet $nK / $($orn.Count) ölçüm"
+  $Sis.Oyun = "$dk dk · modem ortanca $mMed ms, internet ortanca $nMed ms$(if ($valve.Count) { ", Valve ($($script:EnIyiRole.Ad)) ortanca $(Ortanca $valve) ms, en kötü $([int]($valve | Measure-Object -Maximum).Maximum) ms" }) · kayıp: modem $mK, internet $nK / $($orn.Count) ölçüm"
   if ($dk -lt 3) { Bulgu 1 'Oyun içi ölçüm kısa sürdü' "$dk dakika" 'Güvenilir sonuç için aracı tekrar çalıştırıp en az 1 maç oyna.' }
   $sebep = $false
   if ($mOlay.Count -ge 2) {
@@ -760,7 +765,16 @@ function Izle {
   }
   if ($nOlay.Count -ge 2) {
     $sebep = $true
-    Bulgu 3 "DROP SEBEBİ: İNTERNET HATTI (modem sağlam, dışarısı sıçrıyor), $($nOlay.Count) kez" (OlayMetin $nOlay 'ms') 'Oynarken evde indirme, video, yayın veya güncelleme varsa drop yapar. Modemi yeniden başlat. Sürerse internet sağlayıcını ara: "ping sıçraması ve paket kaybı var" de, bu saatleri söyle.'
+    # sıçrama anında bu bilgisayar 500 KB/s üstü veri aktarıyor muydu?
+    $kendi = @($nOlay | Select-Object -First 60 | Where-Object { $b = $_.Bas; @($orn | Where-Object { [math]::Abs(($_.Z - $b).TotalSeconds) -le 3 -and $_.H -ge 500 }).Count })
+    if ($kendi.Count * 2 -ge [math]::Min(60, $nOlay.Count)) {
+      Bulgu 3 "DROP SEBEBİ: BU BİLGİSAYARIN KENDİ İNTERNET KULLANIMI ($($kendi.Count)/$($nOlay.Count) sıçramada)" (OlayMetin $kendi 'ms') 'Ping sıçradığı anlarda bu bilgisayar 500 KB/s üstü veri aktarıyordu (Steam/Epic güncellemesi, OneDrive, tarayıcı, Discord yayını vb.). Oynarken bunları kapat ya da duraklat; Steam > Ayarlar > İndirmeler: "Oyun oynarken indirmeye izin ver" kapalı olsun.'
+    } elseif ($script:Sisme -ge 40) {
+      Bulgu 3 "DROP SEBEBİ: EVDEKİ DİĞER CİHAZLAR (modem dolunca ping şişiyor), $($nOlay.Count) kez" (OlayMetin $nOlay 'ms') 'Bu bilgisayar o anlarda internet kullanmıyordu ve modem yük altında pingi şişiriyor: evde başka biri video izleyince, indirince ya da yayın açınca drop oluyor. Modemde QoS''u aç ve bu bilgisayara öncelik ver; olmuyorsa oynarken diğer cihazlar ağır kullanım yapmasın.'
+    } else {
+      $script:HatOlaylari = (@($nOlay | Select-Object -First 8 | ForEach-Object { '{0:dd.MM HH:mm:ss}' -f $_.Bas }) -join ', ')
+      Bulgu 3 "DROP SEBEBİ: İNTERNET HATTI (modem sağlam, dışarısı sıçrıyor), $($nOlay.Count) kez" (OlayMetin $nOlay 'ms') 'Oynarken evde indirme, video, yayın veya güncelleme varsa drop yapar. Modemi yeniden başlat. Sürerse internet sağlayıcını ara: "ping sıçraması ve paket kaybı var" de, bu saatleri söyle.'
+    }
   }
   if ($dOlay.Count -ge 2) {
     $sebep = $true
@@ -771,6 +785,232 @@ function Izle {
   if (-not $sebep) {
     Bulgu 0 'Oyun boyunca modem, internet ve sürücüler temiz' $Sis.Oyun
     ElleEkle 'Oyun içi ölçüm temiz: drop bu bilgisayarın ağından değil. Drop anında sağ üstte ping veya kayıp kırmızıysa sorun Valve sunucusu ya da yol (rota): başka bölgede oyna. Hiçbiri kırmızı değilse fareyi 1000 Hz yap ve CS2 dosyalarını doğrula (Steam > CS2 > Özellikler > Yüklü dosyalar > Doğrula).'
+  }
+}
+
+# ---------- ping: internetten gelen anlık ping sıçraması ----------
+$QosAd = 'CS2 Ping Onceligi'
+$GorevAd = 'CS2 WiFi Koruma'
+$GorevDosya = Join-Path $env:ProgramData 'CS2FPS\wifi_koruma.ps1'
+$GorevMetin = @'
+# CS2 Wi-Fi koruma (CS2 FPS Optimizer). CS2 acikken Wi-Fi'nin arka plan ag taramasini durdurur
+# (dakikada bir gelen ping sicramasini keser); oyun kapaninca ya da Wi-Fi koparsa geri acar.
+# Kaldirmak icin GERI_AL.bat.
+function Kartlar { @(Get-NetAdapter -Physical | Where-Object { $_.PhysicalMediaType -match '802\.11' -or $_.InterfaceDescription -match 'Wi-?Fi|Wireless|WLAN|802\.11' }) }
+function Ayarla([string]$d) { foreach ($k in Kartlar) { [void](netsh wlan set autoconfig enabled=$d interface="$($k.Name)") } }
+Ayarla 'yes'; $kapali = $false; $oyunSure = 0
+while ($true) {
+  $oyun = [bool](Get-Process cs2 -ErrorAction SilentlyContinue)
+  $bagli = [bool](@(Kartlar | Where-Object { $_.Status -eq 'Up' }).Count)
+  if ($oyun -and $bagli) { $oyunSure += 5 } else { $oyunSure = 0 }
+  if (-not $kapali -and $oyunSure -ge 20) { Ayarla 'no'; $kapali = $true }
+  elseif ($kapali -and (-not $oyun -or -not $bagli)) { Ayarla 'yes'; $kapali = $false }
+  Start-Sleep -Seconds 5
+}
+'@
+
+function AgBayt { $t = 0.0; foreach ($s in @(Get-NetAdapterStatistics | Where-Object { @($script:DropAg | ForEach-Object { $_.Name }) -contains $_.Name })) { $t += [double]$s.ReceivedBytes + [double]$s.SentBytes }; $t }
+
+# hattı 4 paralel bağlantıyla doldurur, bu sırada ping ölçer (modem yük altında pingi ne kadar şişiriyor)
+function YukTesti([string]$tur) {
+  $curl = (Get-Command curl.exe).Source
+  $arg = if ($tur -eq 'indirme') { '-s -o NUL --max-time 9 https://speed.cloudflare.com/__down?bytes=50000000' }
+  else { "-s -o NUL --max-time 9 -X POST -H `"Content-Type: application/octet-stream`" --data-binary `"@$script:YukDosya`" https://speed.cloudflare.com/__up" }
+  $b0 = AgBayt; $sure = [Diagnostics.Stopwatch]::StartNew()
+  $ps = @(1..4 | ForEach-Object { Start-Process -FilePath $curl -ArgumentList $arg -WindowStyle Hidden -PassThru })
+  Start-Sleep -Milliseconds 1500
+  $ping = New-Object System.Net.NetworkInformation.Ping; $r = @()
+  while ($sure.Elapsed.TotalSeconds -lt 9 -and @($ps | Where-Object { -not $_.HasExited }).Count) { $r += PingAt $ping '1.1.1.1' 1500; Start-Sleep -Milliseconds 200 }
+  $sn = $sure.Elapsed.TotalSeconds; $b1 = AgBayt
+  $ps | Where-Object { -not $_.HasExited } | Stop-Process -Force
+  $ok = @($r | Where-Object { $_ -ge 0 })
+  [pscustomobject]@{ Ping = (Ortanca $ok); Kayip = $r.Count - $ok.Count; Olcum = $r.Count; Mbps = [math]::Round(($b1 - $b0) * 8 / $sn / 1e6) }
+}
+
+function OzelIp([string]$ip) { $ip -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)' }
+# aynı anda birçok adrese ping: her adres için ms ya da -1
+function TopluPing([string[]]$ipler, [int]$ms = 1000) {
+  $isler = @(foreach ($ip in $ipler) { (New-Object System.Net.NetworkInformation.Ping).SendPingAsync($ip, $ms) })
+  try { [void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$isler, $ms + 1500) } catch {}
+  foreach ($g in $isler) { if ($g.Status -eq 'RanToCompletion' -and $g.Result.Status -eq 'Success') { [int]$g.Result.RoundtripTime } else { -1 } }
+}
+
+# Valve'in CS2 röle sunucuları (oyun trafiği bunlardan geçer): gerçek oyun pingi ve en yakın bölge
+function RoleTesti {
+  try { $cfg = Invoke-RestMethod 'https://api.steampowered.com/ISteamApps/GetSDRConfig/v1/?appid=730' -TimeoutSec 8 -UseBasicParsing } catch { $cfg = $null }
+  $liste = @(foreach ($pr in @($cfg.pops.PSObject.Properties)) { $v = $pr.Value; if ($v.relays -and $v.desc) { [pscustomobject]@{ Ad = $v.desc; Ip = [string]$v.relays[0].ipv4; R = New-Object System.Collections.ArrayList } } })
+  if (-not $liste.Count) { Bulgu 1 'Valve sunucu listesi alınamadı' 'Steam''e ulaşılamadı; oyun pingi 1.1.1.1 ile ölçülecek.'; return }
+  for ($t = 0; $t -lt 5; $t++) { $s = @(TopluPing @($liste | ForEach-Object { $_.Ip })); for ($i = 0; $i -lt $liste.Count; $i++) { [void]$liste[$i].R.Add($s[$i]) }; Start-Sleep -Milliseconds 200 }
+  $sonuc = @($liste | ForEach-Object { $ok = @($_.R | Where-Object { $_ -ge 0 }); if ($ok.Count) { [pscustomobject]@{ Ad = $_.Ad; Ip = $_.Ip; Ping = (Ortanca $ok); EnKotu = [int]($ok | Measure-Object -Maximum).Maximum } } } | Sort-Object Ping | Select-Object -First 6)
+  if (-not $sonuc.Count) { Bulgu 1 'Valve sunucularına ping atılamadı' 'Ağ ping''i engelliyor olabilir.'; return }
+  $script:EnIyiRole = $sonuc[0]
+  $tablo = ($sonuc | ForEach-Object { "$($_.Ad): $($_.Ping) ms (en kötü $($_.EnKotu) ms)" }) -join "`n"
+  $Sis.Valve = "en yakın $($sonuc[0].Ad) $($sonuc[0].Ping) ms"
+  if ($sonuc[0].Ping -ge 80) { Bulgu 2 "En yakın Valve sunucusu bile $($sonuc[0].Ping) ms" $tablo 'Hat yavaş ya da trafik uzak yoldan gidiyor: modemi yeniden başlat, sürerse sağlayıcıya sor.' }
+  else { Bulgu 0 "Valve sunucularına ping: $($Sis.Valve)" $tablo }
+}
+
+# hattı adım adım ölçer: sıçrama/kayıp hangi adımda başlayıp sona kadar sürüyor (modem, sağlayıcı yakın hat, sağlayıcı omurgası)
+function RotaTesti {
+  $hedef = '1.1.1.1'; $p = New-Object System.Net.NetworkInformation.Ping; $veri = New-Object byte[] 32; $adimlar = @()
+  for ($ttl = 1; $ttl -le 20; $ttl++) {
+    $ip = $null
+    for ($d = 0; $d -lt 2 -and -not $ip; $d++) { try { $r = $p.Send($hedef, 900, $veri, (New-Object System.Net.NetworkInformation.PingOptions($ttl, $true))); if ("$($r.Status)" -in 'TtlExpired', 'Success') { $ip = "$($r.Address)" } } catch {} }
+    $adimlar += [pscustomobject]@{ No = $ttl; Ip = $ip; R = New-Object System.Collections.ArrayList; Kayip = $null; Med = 0; Max = 0 }
+    if ($ip -eq $hedef) { break }
+  }
+  $olc = @($adimlar | Where-Object { $_.Ip })
+  if (-not $olc.Count) { Bulgu 1 'Hat analizi yapılamadı' 'Ağ ping''i engelliyor.'; return }
+  for ($t = 0; $t -lt 15; $t++) { $s = @(TopluPing @($olc | ForEach-Object { $_.Ip })); for ($i = 0; $i -lt $olc.Count; $i++) { [void]$olc[$i].R.Add($s[$i]) }; Start-Sleep -Milliseconds 300 }
+  # evdeki cihazlar: 1. adımdan başlayan ardışık özel adresler (sonrasındaki 10.x / 172.x adresler sağlayıcının iç ağıdır)
+  $ev = 0; foreach ($a in $adimlar) { if ($a.Ip -and (OzelIp $a.Ip)) { $ev++ } else { break } }
+  $satir = @()
+  foreach ($a in $adimlar) {
+    if (-not $a.Ip) { $satir += '{0,2}. (yanıt vermiyor, normal olabilir)' -f $a.No; continue }
+    $ok = @($a.R | Where-Object { $_ -ge 0 }); $a.Kayip = [math]::Round(100 * ($a.R.Count - $ok.Count) / [math]::Max(1, $a.R.Count))
+    $a.Med = Ortanca $ok; $a.Max = [int]($ok | Measure-Object -Maximum).Maximum
+    $yer = if ($a.Ip -eq $Sis.Modem) { '  (modem)' } elseif ($a.No -le $ev) { '  (evdeki 2. cihaz)' } else { '' }
+    if (-not $ok.Count) { $a.Kayip = $null; $satir +=('{0,2}. {1,-15} ping''e cevap vermiyor (router''larda normal){2}' -f $a.No, $a.Ip, $yer); continue }
+    $satir += ('{0,2}. {1,-15} ortanca {2,3} ms  en kötü {3,4} ms  kayıp %{4}{5}' -f $a.No, $a.Ip, $a.Med, $a.Max, $a.Kayip, $yer)
+  }
+  $Sis.Rota = $satir -join "`n"
+  $ozel = $ev
+  if ($ozel -ge 2) { Bulgu 1 'Evde arka arkaya iki modem/router var (çift NAT)' 'Gecikmeyi biraz artırır; QoS ayarı internete bağlı olan cihazda değil, bu bilgisayarın bağlı olduğu cihazda yapılmalı.' 'Mümkünse tek cihaza indir (öndeki modemi "bridge" moduna al).' }
+  # kalıcı sorun: bu adımdan hedefe kadar ölçülen HER adımda kayıp %10+ ya da 40 ms+ sıçrama (ara routerların ping'i geciktirmesi yanıltmasın)
+  $olc = @($adimlar | Where-Object { $null -ne $_.Kayip }); $ilk = $null
+  for ($i = 0; $i -lt $olc.Count; $i++) {
+    $kalan = @($olc[$i..($olc.Count - 1)])
+    if (@($kalan | Where-Object { $_.Kayip -ge 10 -or ($_.Max - $_.Med) -ge 40 }).Count -eq $kalan.Count) { $ilk = $olc[$i]; break }
+  }
+  if (-not $ilk) { Bulgu 0 'Hat analizi: modemden internete kadar her adım temiz (bu ölçümde)' $Sis.Rota; return }
+  $script:RotaSorun = "$($ilk.No). adım ($($ilk.Ip)): kayıp %$($ilk.Kayip), en kötü $($ilk.Max) ms (ortanca $($ilk.Med) ms)"
+  if ($ilk.No -le $ev) { Bulgu 3 'Hat analizi: sorun EV İÇİNDE başlıyor (modem / Wi-Fi / kablo)' "$script:RotaSorun`n`n$($Sis.Rota)" 'Kablo ile bağlan ya da kabloyu/portu değiştir; modemi 1 dakika kapatıp aç.' }
+  else {
+    $script:RotaIsp = $true
+    $yer = if ($ilk.No -le $ozel + 2) { 'İNTERNET SAĞLAYICININ YAKIN HATTINDA (santral, sokak kablosu, hat profili)' } else { 'İNTERNET SAĞLAYICININ OMURGASINDA / ÇIKIŞINDA' }
+    Bulgu 3 "Hat analizi: sorun $yer başlıyor" "$script:RotaSorun`n`n$($Sis.Rota)" 'Senin evinle ilgili değil. Modemi 1 dakika kapatıp aç; sürerse sağlayıcıyı ara ve rapordaki "İnternet sağlayıcına söyle" metnini oku.'
+  }
+}
+
+# Wi-Fi kanal kalabalığı, bluetooth, VPN, ağ sürücüsü yaşı
+function AgDetay {
+  $wifi = @($script:DropAg | Where-Object { KablosuzMu $_ })
+  if ($wifi.Count) {
+    $w = "$(netsh wlan show interfaces)"
+    if ($w -match '(?:Channel|Kanal)\s*:\s*(\d+)') {
+      $kanal = [int]$Matches[1]; $hizlar = ''
+      if ($w -match '(?:Receive rate|Alma hızı)[^:]*:\s*([\d.,]+)') { $hizlar = " · bağlantı hızı $($Matches[1]) Mbps" }
+      $Sis.Wifi = "kanal $kanal ($(if ($kanal -le 14) { '2.4 GHz' } else { '5/6 GHz' }))$hizlar"
+      $kanallar = @([regex]::Matches("$(netsh wlan show networks mode=bssid)", '(?:Channel|Kanal)\s*:\s*(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
+      if ($kanallar.Count) {
+        $komsu = if ($kanal -le 14) { @($kanallar | Where-Object { $_ -le 14 -and [math]::Abs($_ - $kanal) -le 4 }).Count - 1 } else { @($kanallar | Where-Object { $_ -eq $kanal }).Count - 1 }
+        $bos = if ($kanal -le 14) { @(1, 6, 11) | Sort-Object { $k = $_; @($kanallar | Where-Object { $_ -le 14 -and [math]::Abs($_ - $k) -le 4 }).Count } | Select-Object -First 1 } else { $null }
+        if ($komsu -ge 4) { Bulgu 2 "Wi-Fi kanalında kalabalık: $komsu komşu ağ aynı kanalı kullanıyor" $Sis.Wifi "Modem arayüzünden kablosuz kanalı $(if ($bos) { "$bos yap (en boş kanal)" } else { 'değiştir' }) ya da 5 GHz ağa geç." }
+      }
+      if ($kanal -le 14 -and @(Get-PnpDevice -Class Bluetooth -Status OK).Count) { ElleEkle 'Bluetooth kulaklık/kumanda 2.4 GHz Wi-Fi ile aynı frekansta çalışır ve ping sıçraması yapar: oynarken 5 GHz Wi-Fi ya da kablo kullan, bluetooth gerekmiyorsa kapat.' }
+    }
+  }
+  $vpnDesen = 'TAP-Windows|WireGuard|Wintun|OpenVPN|Hamachi|Radmin|ZeroTier|Tailscale|NordLynx|ProtonVPN|WARP|Fortinet|AnyConnect|ExpressVPN|Surfshark|Windscribe|Mullvad|ExitLag|NoPing|WTFast|Psiphon|hotspot shield'
+  $vpn = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and ("$($_.InterfaceDescription) $($_.Name)" -match $vpnDesen) } | ForEach-Object { $_.InterfaceDescription })
+  if ($vpn.Count) { Bulgu 2 'VPN / sanal ağ bağlantısı açık' ($vpn -join "`n") 'Oyun trafiği fazladan bir yoldan geçer, ping sıçrayabilir. Oynarken kapatıp karşılaştır (ExitLag/NoPing gibi araçlar bazen düzeltir bazen bozar).' }
+  foreach ($k in $script:DropAg) {
+    try {
+      $tarih = [datetime]$k.DriverDate
+      if ($k.DriverProvider -notmatch 'Microsoft' -and $tarih -lt (Get-Date).AddYears(-4)) {
+        $nere = if ($k.InterfaceDescription -match 'Realtek') { 'realtek.com > Downloads (ya da anakart üreticisinin sitesi)' } elseif ($k.InterfaceDescription -match 'Intel') { 'Intel Driver & Support Assistant' } elseif ($k.InterfaceDescription -match 'Killer') { 'Killer Control Center / Intel sitesi' } else { 'anakart/laptop üreticisinin sitesi' }
+        Bulgu 2 "Ağ kartı sürücüsü eski ($($tarih.ToString('yyyy')))" "$($k.InterfaceDescription), sürüm $($k.DriverVersion)" "Güncelle: $nere."
+      }
+    } catch {}
+  }
+}
+
+# internet sağlayıcısını aramak için hazır metin (sadece sorun sağlayıcıdaysa)
+function SikayetMetni {
+  if (-not ($script:RotaIsp -or $script:HatOlaylari)) { return }
+  $s = @('Merhaba, internetimde oyun oynarken ping anlık sıçrıyor ve paket kaybı oluyor. Evdeki bağlantıyı kontrol ettim, sorun hatta görünüyor.', '')
+  if ($Sis.DropTest) { $s += "- Modem ile bilgisayar arası: $(($Sis.DropTest -split ' · ')[0])" }
+  if ($script:RotaIsp) { $s += "- Adım adım hat ölçümü: sorun şurada başlıyor ve sona kadar sürüyor: $script:RotaSorun" }
+  if ($script:HatOlaylari) { $s += "- Oyun sırasında modem pingi normalken internet pingi şu saatlerde sıçradı: $script:HatOlaylari" }
+  if ($Sis.YukTesti) { $s += "- Yük testi: $($Sis.YukTesti)" }
+  $s += '', 'Hattımın ve santral portumun kontrol edilmesini, hat profilinin (gürültü payı / SNR) düzeltilmesini, gerekirse teknisyen gönderilmesini istiyorum.'
+  $script:Sikayet = $s -join "`n"
+}
+
+function PingTara {
+  Yaz ''
+  Yaz 'Ping testi: Valve sunucuları, hat adımları, arka plan trafiği ve modemin yük altındaki pingi ölçülüyor (~1 dakika, sonunda hat kısa süre dolacak)...' 'Cyan'
+  RoleTesti
+  RotaTesti
+  AgDetay
+  # 1) bu bilgisayar boştayken internet kullanıyor mu
+  $b0 = AgBayt; Start-Sleep -Seconds 3; $kbs = [math]::Round(((AgBayt) - $b0) / 3 / 1KB)
+  $Sis.ArkaTrafik = "boşta $kbs KB/s"
+  $ipucu = @()
+  $kutuphane = @($Sis.Steam, $(if ($Sis.Cs2) { Split-Path (Split-Path (Split-Path $Sis.Cs2)) }) | Where-Object { $_ } | Select-Object -Unique)
+  foreach ($k in $kutuphane) {
+    $ind = @(Get-ChildItem -LiteralPath (Join-Path $k 'steamapps\downloading') -Recurse -File | Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-5) })
+    if ($ind.Count) { $ipucu += 'Steam şu an bir oyun indiriyor/güncelliyor'; break }
+  }
+  if (@(Get-DeliveryOptimizationStatus -WarningAction SilentlyContinue | Where-Object { "$($_.Status)" -match 'Download' }).Count) { $ipucu += 'Windows Update arka planda indiriyor' }
+  $surecler = @(Get-Process)
+  foreach ($b in @(@('^OneDrive$', 'OneDrive'), @('^GoogleDriveFS$', 'Google Drive'), @('^Dropbox$', 'Dropbox'), @('^EpicGamesLauncher$', 'Epic Games'),
+      @('^Battle\.net$', 'Battle.net'), @('^(EADesktop|Origin)$', 'EA App'), @('^(upc|UbisoftConnect)$', 'Ubisoft Connect'), @('^RiotClientServices$', 'Riot Client'))) {
+    if ($surecler | Where-Object { $_.Name -match $b[0] }) { $ipucu += "$($b[1]) açık (arka planda indirme/eşitleme yapabilir)" }
+  }
+  if ($kbs -ge 300) { Bulgu 3 "Bu bilgisayar boştayken $kbs KB/s internet kullanıyor" (($ipucu + 'Hangi programın kullandığını görmek için: Görev Yöneticisi > Performans > Kaynak İzleyicisi''ni aç > Ağ') -join "`n") 'Oyun sırasında bu trafik ping sıçraması yapar: kapat ya da duraklat.' }
+  elseif ($ipucu.Count) { Bulgu 2 'Oyun sırasında internet kullanabilecek programlar' ($ipucu -join "`n") 'Oynarken kapat ya da duraklat.' }
+
+  # 2) modem yük altında pingi şişiriyor mu (bufferbloat)
+  if (-not (Get-Command curl.exe)) { Bulgu 1 'Yük testi atlandı (curl.exe yok)'; return }
+  $script:YukDosya = Join-Path $env:TEMP 'cs2ping_yuk.bin'
+  try { [IO.File]::WriteAllBytes($script:YukDosya, (New-Object byte[] (25MB))) } catch {}
+  $ping = New-Object System.Net.NetworkInformation.Ping
+  $bos = Ortanca @(1..15 | ForEach-Object { PingAt $ping '1.1.1.1' 1000; Start-Sleep -Milliseconds 150 } | Where-Object { $_ -ge 0 })
+  $ind = YukTesti 'indirme'; $yuk = YukTesti 'yukleme'
+  Remove-Item -LiteralPath $script:YukDosya -Force
+  $sInd = if ($ind.Olcum -and $ind.Kayip * 2 -lt $ind.Olcum) { $ind.Ping - $bos } else { 999 }
+  $sYuk = if ($yuk.Olcum -and $yuk.Kayip * 2 -lt $yuk.Olcum) { $yuk.Ping - $bos } else { 999 }
+  $script:Sisme = [math]::Max($sInd, $sYuk)
+  $Sis.YukTesti = "boşta $bos ms · indirirken $($ind.Ping) ms (+$sInd, $($ind.Mbps) Mbps) · yüklerken $($yuk.Ping) ms (+$sYuk, $($yuk.Mbps) Mbps)"
+  $qos = 'Modem arayüzünü aç (tarayıcıya ' + $(if ($Sis.Modem) { $Sis.Modem } else { '192.168.1.1' }) + ' yaz, şifre modemin altında) > QoS / Akıllı QoS / Bant genişliği kontrolü: bu bilgisayara yüksek öncelik ver (varsa hızın %85-90''ına sınır koy). Modemde yoksa internet sağlayıcıdan QoS destekli modem iste.'
+  if ($script:Sisme -ge 100) { Bulgu 3 "Modem yük altında pingi çok şişiriyor (+$($script:Sisme) ms, bufferbloat)" $Sis.YukTesti 'Evde biri video izleyince, bir şey indirince ya da yükleyince ping fırlar: FPS düşmeden gelen drop''un en sık sebebi.'; ElleEkle $qos }
+  elseif ($script:Sisme -ge 40) { Bulgu 2 "Modem yük altında pingi şişiriyor (+$($script:Sisme) ms)" $Sis.YukTesti 'Evde aynı anda ağır kullanım olunca ping sıçrar.'; ElleEkle $qos }
+  else { Bulgu 0 "Modem yük altında da pingi tutuyor ($($Sis.YukTesti))" }
+}
+
+function PingDuzelt {
+  Yaz ''
+  Yaz '---------------- PING DÜZELTMELERİ ----------------' 'Cyan'
+  try {
+    $do = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization'
+    $a = RegYaz $do 'DODownloadMode' 0 'DWord'
+    $b = RegYaz $do 'DOPercentageMaxBackgroundBandwidth' 20 'DWord'
+    if ($a -or $b) { Tamam 'Windows Update artık başka bilgisayarlara yükleme yapmıyor, arka planda hattın en fazla %20''sini kullanıyor.' } else { Zaten 'Windows Update bant sınırı zaten ayarlı.' }
+  } catch { Olmadi "Windows Update bant sınırı: $($_.Exception.Message)" }
+  try {
+    if (Get-NetQosPolicy -Name $QosAd) { Zaten 'CS2 öncelik etiketi zaten var.' }
+    else {
+      if (-not $Deneme) { [void](New-NetQosPolicy -Name $QosAd -AppPathNameMatchCondition 'cs2.exe' -IPProtocolMatchCondition Both -DSCPAction 46 -NetworkProfile All -Precedence 127 -ErrorAction Stop) }
+      YedekEkle @{ Anahtar = 'qos'; Tur = 'qos'; Ad = $QosAd }
+      [void](RegYaz 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\QoS' 'Do not use NLA' '1' 'String')   # ev bilgisayarında da uygulansın
+      Tamam 'CS2 paketlerine öncelik etiketi verildi (DSCP 46: Wi-Fi ve QoS''lu modemler bu paketleri önce gönderir).'
+    }
+  } catch { Olmadi "CS2 öncelik etiketi: $($_.Exception.Message)" }
+  if (@($script:DropAg | Where-Object { KablosuzMu $_ }).Count) {
+    try {
+      if (-not $Deneme) {
+        [void](New-Item -ItemType Directory -Force -Path (Split-Path $GorevDosya))
+        [IO.File]::WriteAllText($GorevDosya, $GorevMetin, (New-Object Text.UTF8Encoding $true))
+        $eylem = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$GorevDosya`""
+        $kim = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $ayar = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+        Stop-ScheduledTask -TaskName $GorevAd
+        [void](Register-ScheduledTask -TaskName $GorevAd -Action $eylem -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $kim -Settings $ayar -Force -ErrorAction Stop)
+        Start-ScheduledTask -TaskName $GorevAd
+      }
+      YedekEkle @{ Anahtar = 'gorev'; Tur = 'gorev'; Ad = $GorevAd; Yol = $GorevDosya }
+      Tamam 'Wi-Fi koruması kuruldu: CS2 açıkken Wi-Fi arka planda ağ aramaz (dakikada bir gelen ping sıçramasını keser), oyun kapanınca normale döner.'
+    } catch { Olmadi "Wi-Fi koruması: $($_.Exception.Message)" }
   }
 }
 
@@ -800,6 +1040,15 @@ function GeriAl {
           if (-not $Deneme) { [void](powercfg /setacvalueindex $y.Plan $y.Alt $y.Ayar $y.AC); [void](powercfg /setdcvalueindex $y.Plan $y.Alt $y.Ayar $y.DC) }
           $gucYeniden = $true; Tamam 'Güç ayarı eski haline döndü (USB / PCI Express / Wi-Fi tasarrufu).'
         }
+        'qos' { if (-not $Deneme) { Remove-NetQosPolicy -Name $y.Ad -Confirm:$false -ErrorAction Stop }; Tamam 'CS2 öncelik etiketi kaldırıldı.' }
+        'gorev' {
+          if (-not $Deneme) {
+            Stop-ScheduledTask -TaskName $y.Ad; Unregister-ScheduledTask -TaskName $y.Ad -Confirm:$false
+            foreach ($k in @(DropKartlar | Where-Object { KablosuzMu $_ })) { [void](netsh wlan set autoconfig enabled=yes interface="$($k.Name)") }
+            Remove-Item -LiteralPath $y.Yol -Force
+          }
+          Tamam 'Wi-Fi koruması kaldırıldı, Wi-Fi otomatik ayarı açık.'
+        }
         'plan' { if (-not $Deneme) { [void](powercfg /setactive $y.Guid) }; Tamam 'Güç planı eski haline döndü.' }
         'dosya' {
           if (-not $Deneme) { Copy-Item -LiteralPath $y.Kopya -Destination $y.Yol -Force -ErrorAction Stop; Remove-Item -LiteralPath $y.Kopya -Force }
@@ -819,7 +1068,7 @@ function GeriAl {
 
 # ---------- rapor ----------
 function Rapor([bool]$ac = $true) {
-  if (-not $script:RaporDosya) { $script:RaporDosya = Join-Path $Cikti ('CS2_{0}_Rapor_{1:yyyyMMdd_HHmm}.html' -f $(if ($Mod -eq 'drop') { 'Drop' } else { 'FPS' }), (Get-Date)) }
+  if (-not $script:RaporDosya) { $script:RaporDosya = Join-Path $Cikti ('CS2_{0}_Rapor_{1:yyyyMMdd_HHmm}.html' -f $(if ($Mod -eq 'drop') { 'Drop' } elseif ($Mod -eq 'ping') { 'Ping' } else { 'FPS' }), (Get-Date)) }
   $dosya = $script:RaporDosya
   $renk = @('#2e7d32', '#546e7a', '#ef6c00', '#c62828'); $etiket = @('İYİ', 'BİLGİ', 'UYARI', 'SORUN')
   $h = New-Object Text.StringBuilder
@@ -828,7 +1077,7 @@ function Rapor([bool]$ac = $true) {
   [void]$h.Append('<h2>Bilgisayar</h2><table>')
   foreach ($satir in @(@('Windows', $Sis.Win), @('İşlemci', "$($Sis.Cpu) ($($Sis.CpuDetay))"), @('Ekran kartı', $Sis.Gpu), @('RAM', $Sis.Ram), @('Monitör', $Sis.Ekran),
       @('Güç planı', $Sis.PlanAd), @('Donanım GPU zamanlaması', $Sis.Hags), @('İnternet', "$($Sis.Baglanti), $($Sis.Ag)"), @('CS2', "$($Sis.Cs2) $(if ($Sis.Cs2Disk) { "($($Sis.Cs2Disk))" })"), @('CS2 grafik', $Sis.Cs2Grafik),
-      @('Drop testi', $Sis.DropTest), @('Oyun içi ölçüm', $Sis.Oyun))) {
+      @('Valve sunucusu', $Sis.Valve), @('Wi-Fi', $Sis.Wifi), @('Drop testi', $Sis.DropTest), @('Arka plan trafiği', $Sis.ArkaTrafik), @('Yük testi', $Sis.YukTesti), @('Oyun içi ölçüm', $Sis.Oyun))) {
     if ($satir[1]) { [void]$h.Append("<tr><td>$(HtmlKac $satir[0])</td><td>$(HtmlKac $satir[1])</td></tr>") }
   }
   [void]$h.Append('</table>')
@@ -842,6 +1091,7 @@ function Rapor([bool]$ac = $true) {
     foreach ($e in $Elle) { [void]$h.Append("<li>$(HtmlKac $e)</li>") }
     [void]$h.Append('</ol>')
   }
+  if ($script:Sikayet) { [void]$h.Append("<h2>İnternet sağlayıcına söyle</h2><p class='n'>Müşteri hizmetlerini arayınca bunu oku ya da yazılı başvuruya yapıştır:</p><div class='k d' style='color:#ddd'>$(HtmlKac $script:Sikayet)</div>") }
   [void]$h.Append('<h2>Tarama sonuçları</h2>')
   foreach ($b in ($Bulgular | Sort-Object Seviye -Descending)) {
     [void]$h.Append("<div class='k'><span class='b' style='background:$($renk[$b.Seviye])'>$($etiket[$b.Seviye])</span><b>$(HtmlKac $b.Baslik)</b>")
@@ -862,11 +1112,13 @@ Yaz '  Tarar, düzeltir, her değişikliği yedekler (GERI_AL ile hepsi geri al�
 Yaz ''
 if ($Mod -eq 'geri') { GeriAl }
 else {
+  if ($Mod -eq 'ping') { $script:Tampon = $true }   # ping sıçramasında CS2 paket arabelleği 1
   SteamBul
   Tara
-  if ($Mod -eq 'drop') { DropTara }
+  if ($Mod -in 'drop', 'ping') { DropTara }
+  if ($Mod -eq 'ping') { PingTara }
   Ozet
-  if ($Mod -in 'tektus', 'drop') {
+  if ($Mod -in 'tektus', 'drop', 'ping') {
     if (-not $Admin -and -not $Deneme) { Yaz ''; Yaz 'Yönetici izni yok, düzeltme yapılamadı. Pencereyi kapat, CS2_FPS_OPTIMIZE dosyasına tekrar çift tıkla ve çıkan pencerede EVET de.' 'Red' }
     else {
       if (Get-Process cs2) { Yaz ''; Yaz 'CS2 açık! En iyi sonuç için önce oyunu kapat.' 'Yellow' }
@@ -874,13 +1126,15 @@ else {
       Yaz 'Düzeltmeleri uygulamak için ENTER''a bas (vazgeçmek için pencereyi kapat).' 'White'
       if (-not $Deneme) { [void](Read-Host) }
       Duzelt
-      if ($Mod -eq 'drop') {
+      if ($Mod -in 'drop', 'ping') {
         DropDuzelt
+        if ($Mod -eq 'ping') { PingDuzelt; SikayetMetni }
         [void](Rapor $false)   # pencere ölçüm sırasında kapanırsa da rapor kalsın
         $once = $Bulgular.Count
         Izle
         $renk = @('Green', 'Gray', 'Yellow', 'Red')
         foreach ($b in @($Bulgular | Select-Object -Skip $once | Sort-Object Seviye -Descending)) { Yaz "  $($b.Baslik)" $renk[$b.Seviye]; if ($b.Seviye -ge 2 -and $b.Detay) { foreach ($s in ($b.Detay -split "`n")) { Yaz "      $s" 'DarkGray' } } }
+        if ($Mod -eq 'ping') { SikayetMetni; if ($script:Sikayet) { Yaz ''; Yaz 'İNTERNET SAĞLAYICINA SÖYLE (raporda da var):' 'Magenta'; foreach ($s in ($script:Sikayet -split "`n")) { Yaz "  $s" 'Magenta' } } }
       }
     }
   }
@@ -893,6 +1147,6 @@ else {
   Yaz ''
   Yaz "Rapor: $rapor" 'Cyan'
   if ($YenidenBaslat) { Yaz 'Bilgisayarı yeniden başlat.' 'Magenta' }
-  elseif ($Mod -eq 'drop') { Yaz 'Bitti. Drop sürerse rapor dosyasını gönder (Masaüstü\CS2_FPS).' 'Green' }
+  elseif ($Mod -in 'drop', 'ping') { Yaz 'Bitti. Drop sürerse rapor dosyasını gönder (Masaüstü\CS2_FPS).' 'Green' }
   elseif ($Mod -eq 'tektus' -and $Yapilanlar.Count) { Yaz 'Bitti. CS2''yi açıp dene; en iyi sonuç için bilgisayarı bir kez yeniden başlat.' 'Green' }
 }
